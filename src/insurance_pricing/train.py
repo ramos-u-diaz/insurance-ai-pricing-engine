@@ -39,7 +39,7 @@ def evaluate(pipeline, df) -> dict:
         "actual_freq": round(float(claims.sum() / expo.sum()), 4),
         "pred_freq": round(float((pred * expo).sum() / expo.sum()), 4),
         "min_prediction": round(float(pred.min()), 4),
-        "rows": int(len(df)),
+        "rows": len(df),
     }
 
 
