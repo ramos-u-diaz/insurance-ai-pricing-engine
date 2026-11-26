@@ -5,17 +5,14 @@ import pandas as pd
 import pytest
 
 from insurance_pricing import train
-from insurance_pricing.data import TARGET, add_target, split
-from insurance_pricing.features import RAW_COLUMNS
-from insurance_pricing.model import build_pipeline
+from insurance_pricing.data import add_target, split
+from insurance_pricing.model import build_pipeline, fit
 
 
 @pytest.fixture(scope="module")
 def fitted(raw_df):
     df = add_target(raw_df)
-    pipe = build_pipeline(n_estimators=50, max_depth=4)
-    pipe.fit(df[RAW_COLUMNS], df[TARGET])
-    return pipe
+    return fit(build_pipeline("poisson", n_estimators=50, max_depth=4), df)
 
 
 def one_policy(**overrides) -> pd.DataFrame:
@@ -37,11 +34,21 @@ def test_split_sizes_and_no_overlap(raw_df):
 
 
 def test_target_is_clipped(raw_df):
-    freq = add_target(raw_df)[TARGET]
+    freq = add_target(raw_df)["Frequency"]
     assert freq.max() <= (raw_df["ClaimNb"] / raw_df["Exposure"]).quantile(0.99)
 
 
-# ── The fix, end to end ──────────────────────────────────────────────────────
+# ── Poisson model ────────────────────────────────────────────────────────────
+def test_poisson_predictions_are_positive(fitted, raw_df):
+    from insurance_pricing.features import RAW_COLUMNS
+    assert (fitted.predict(raw_df[RAW_COLUMNS]) > 0).all()
+
+
+def test_unknown_kind_raises():
+    with pytest.raises(ValueError, match="kind must be"):
+        build_pipeline("nonsense")
+
+
 def test_single_row_prediction_responds_to_area(fitted):
     """The legacy serving path scored every Area the same. This must not."""
     low = fitted.predict(one_policy(Area="A"))[0]
@@ -50,7 +57,6 @@ def test_single_row_prediction_responds_to_area(fitted):
 
 
 def test_single_row_matches_batch_prediction(fitted):
-    """Scoring a policy alone must equal scoring it inside a batch."""
     batch = pd.concat([one_policy(Area=a) for a in "ABCDEF"], ignore_index=True)
     batch_pred = fitted.predict(batch)
     for i, area in enumerate("ABCDEF"):
@@ -66,9 +72,11 @@ def test_pipeline_survives_save_and_load(fitted, tmp_path):
 
 
 # ── Training script ──────────────────────────────────────────────────────────
-def test_train_main_writes_model_and_metrics(raw_csv, tmp_path):
+def test_train_main_writes_outputs(raw_csv, tmp_path):
     results = train.main(raw_csv, str(tmp_path))
-    assert (tmp_path / "model.joblib").exists()
+    for name in ("model.joblib", "metrics.json", "calibration_area.csv",
+                 "calibration_bonusmalus.csv", "calibration_drivage.csv"):
+        assert (tmp_path / name).exists()
     saved = json.loads((tmp_path / "metrics.json").read_text())
-    assert saved["test"]["mae"] == results["test"]["mae"]
-    assert saved["test"]["rows"] > 0
+    assert saved["poisson"]["test"]["gini"] == results["poisson"]["test"]["gini"]
+    assert saved["poisson"]["test"]["min_prediction"] > 0
