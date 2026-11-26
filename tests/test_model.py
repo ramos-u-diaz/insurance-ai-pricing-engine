@@ -6,7 +6,8 @@ import pytest
 
 from insurance_pricing import train
 from insurance_pricing.data import add_target, split
-from insurance_pricing.model import build_pipeline, fit
+from insurance_pricing.features import RAW_COLUMNS
+from insurance_pricing.model import KINDS, build_pipeline, fit
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +41,6 @@ def test_target_is_clipped(raw_df):
 
 # ── Poisson model ────────────────────────────────────────────────────────────
 def test_poisson_predictions_are_positive(fitted, raw_df):
-    from insurance_pricing.features import RAW_COLUMNS
     assert (fitted.predict(raw_df[RAW_COLUMNS]) > 0).all()
 
 
@@ -80,3 +80,29 @@ def test_train_main_writes_outputs(raw_csv, tmp_path):
     saved = json.loads((tmp_path / "metrics.json").read_text())
     assert saved["poisson"]["test"]["gini"] == results["poisson"]["test"]["gini"]
     assert saved["poisson"]["test"]["min_prediction"] > 0
+    assert {"glm", "baseline", "poisson"} <= set(saved)
+
+
+# ── GLM and portfolio calibration ────────────────────────────────────────────
+@pytest.mark.parametrize("kind", ["poisson", "glm"])
+def test_portfolio_calibration(raw_df, kind):
+    """Regression test for the notebook bug (exposure applied twice made the
+    GLM predict ~2x too high). Total predicted claims must match actual."""
+    df = add_target(raw_df)
+    model = fit(build_pipeline(kind), df, kind)
+    pred = model.predict(df[RAW_COLUMNS])
+    actual = df["ClaimNb"].sum() / df["Exposure"].sum()
+    predicted = (pred * df["Exposure"]).sum() / df["Exposure"].sum()
+    assert predicted == pytest.approx(actual, rel=0.05)
+
+
+def test_glm_predictions_positive_and_respond_to_area(raw_df):
+    df = add_target(raw_df)
+    glm = fit(build_pipeline("glm"), df, "glm")
+    assert (glm.predict(df[RAW_COLUMNS]) > 0).all()
+    assert glm.predict(one_policy(Area="F"))[0] > glm.predict(one_policy(Area="A"))[0]
+
+
+def test_all_kinds_build():
+    for kind in KINDS:
+        build_pipeline(kind)

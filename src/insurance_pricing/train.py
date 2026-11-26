@@ -2,11 +2,12 @@
 
     python -m insurance_pricing.train --data data/raw/freMTPL2freq.csv
 
-Trains the old squared-error baseline and the new Poisson model on the same
-split, prints a side-by-side comparison, and saves:
+Trains a Poisson GLM, the old squared-error XGBoost baseline and the Poisson
+XGBoost on the same split, prints a side-by-side comparison, and saves:
 
-    models/model.joblib         the Poisson pipeline (production model)
-    models/metrics.json         metrics for both models
+    models/model.joblib         the Poisson XGBoost pipeline (production model)
+    models/glm.joblib           the Poisson GLM pipeline (rating-plan benchmark)
+    models/metrics.json         metrics for all three models
     models/calibration_*.csv    actual vs predicted by segment (Poisson model)
 """
 from __future__ import annotations
@@ -46,10 +47,10 @@ def evaluate(pipeline, df) -> dict:
 def _print_comparison(results: dict) -> None:
     keys = ["mae", "rmse", "poisson_deviance", "gini",
             "actual_freq", "pred_freq", "min_prediction"]
-    print(f"\n{'TEST SET':<20}{'baseline':>12}{'poisson':>12}")
+    kinds = list(results)
+    print(f"\n{'TEST SET':<20}" + "".join(f"{k:>12}" for k in kinds))
     for k in keys:
-        print(f"{k:<20}{results['baseline']['test'][k]:>12}"
-              f"{results['poisson']['test'][k]:>12}")
+        print(f"{k:<20}" + "".join(f"{results[m]['test'][k]:>12}" for m in kinds))
     print("\nlower is better: mae, rmse, poisson_deviance | higher: gini")
     print("pred_freq should match actual_freq; min_prediction should be > 0\n")
 
@@ -61,7 +62,7 @@ def main(data_path: str, model_dir: str = "models") -> dict:
     print(f"Train {len(train):,} | Val {len(val):,} | Test {len(test):,}")
 
     results, models = {}, {}
-    for kind in ("baseline", "poisson"):
+    for kind in ("glm", "baseline", "poisson"):
         print(f"Training {kind} ...")
         models[kind] = fit(build_pipeline(kind), train, kind)
         results[kind] = {
@@ -73,6 +74,7 @@ def main(data_path: str, model_dir: str = "models") -> dict:
     out = Path(model_dir)
     out.mkdir(parents=True, exist_ok=True)
     joblib.dump(models["poisson"], out / "model.joblib")
+    joblib.dump(models["glm"], out / "glm.joblib")
     (out / "metrics.json").write_text(json.dumps(results, indent=2))
 
     # Calibration tables for the production model, on the test set

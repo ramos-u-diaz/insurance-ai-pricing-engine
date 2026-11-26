@@ -84,3 +84,22 @@ def test_encoder_output_columns_are_stable_across_batch_sizes():
 def test_encoder_unknown_category_does_not_crash():
     enc = encode(policy(Area="Z"))
     assert enc[[f"Area_{a}" for a in CATEGORIES["Area"]]].iloc[0].sum() == 0
+
+
+@pytest.mark.parametrize(
+    "bm, expected",
+    [(50, "50-59"), (60, "50-59"), (61, "60-69"), (100, "90-99"),
+     (101, "100-119"), (150, "120-149"), (151, "150+"), (230, "150+")],
+)
+def test_bonus_malus_group_boundaries(bm, expected):
+    assert add_features(policy(BonusMalus=bm))["BonusMalus_Group"].iloc[0] == expected
+
+
+def test_glm_encoder_drops_base_level():
+    enc = build_preprocessor("glm").fit(add_features(policy())).transform(add_features(policy()))
+    assert "Area_A" not in enc.columns and "Area_B" in enc.columns
+
+
+def test_out_of_range_age_does_not_crash():
+    enc = encode(policy(DrivAge=150))
+    assert len(enc) == 1
