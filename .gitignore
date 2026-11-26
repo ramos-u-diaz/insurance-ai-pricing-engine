@@ -68,3 +68,8 @@ data/
 # OS
 .DS_Store
 Thumbs.db
+models/
+data/
+*.egg-info/
+__pycache__/
+.pytest_cache/
