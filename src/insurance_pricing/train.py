@@ -8,19 +8,23 @@ XGBoost on the same split, prints a side-by-side comparison, and saves:
     models/model.joblib         the Poisson XGBoost pipeline (production model)
     models/glm.joblib           the Poisson GLM pipeline (rating-plan benchmark)
     models/metrics.json         metrics for all three models
+    models/metadata.json        library versions used for training
     models/calibration_*.csv    actual vs predicted by segment (Poisson model)
 """
 from __future__ import annotations
 
 import argparse
 import json
+import platform
 from pathlib import Path
 
 import joblib
 import numpy as np
+import sklearn
+import xgboost
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
-from insurance_pricing import metrics
+from insurance_pricing import __version__, metrics
 from insurance_pricing.data import TARGET, load_raw, split
 from insurance_pricing.features import RAW_COLUMNS
 from insurance_pricing.model import build_pipeline, fit
@@ -76,6 +80,13 @@ def main(data_path: str, model_dir: str = "models") -> dict:
     joblib.dump(models["poisson"], out / "model.joblib")
     joblib.dump(models["glm"], out / "glm.joblib")
     (out / "metrics.json").write_text(json.dumps(results, indent=2))
+    # Library versions the model was trained with; the API warns on mismatch
+    (out / "metadata.json").write_text(json.dumps({
+        "package": __version__,
+        "python": platform.python_version(),
+        "scikit-learn": sklearn.__version__,
+        "xgboost": xgboost.__version__,
+    }, indent=2))
 
     # Calibration tables for the production model, on the test set
     pred = models["poisson"].predict(test[RAW_COLUMNS])
