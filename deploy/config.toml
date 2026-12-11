@@ -1,0 +1,22 @@
+# Settings for the AWS deployment layer. No account IDs here: the account is
+# looked up from your AWS credentials at run time.
+
+[aws]
+region = "us-east-2"
+bucket_template = "insurance-pricing-engine-{account_id}-{region}"
+# Role the pipeline jobs run as. This one has S3 access to our bucket. (The project role
+# SageMaker-Insurance-Pricing-Role only has AmazonSageMakerFullAccess, which limits S3 access
+# to buckets with "sagemaker" in the name.) Check any role with `python -m deploy.preflight --role NAME`
+role_name = "AmazonSageMaker-ExecutionRole-20260404T103631"
+
+[data]
+raw_key = "data/raw/freMTPL2/freMTPL2freq.csv"
+
+[ecr]
+repository = "insurance-pricing"
+keep_last_images = 5      # older images are deleted automatically (storage costs money)
+
+[pipeline]
+name = "InsuranceFrequencyPipeline"
+model_package_group = "InsuranceFrequencyModels"
+instance_type = "ml.m5.xlarge"

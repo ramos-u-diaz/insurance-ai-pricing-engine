@@ -1,6 +1,7 @@
 """Train locally (no AWS needed).
 
-    python -m insurance_pricing.train --data data/raw/freMTPL2freq.csv
+    python -m insurance_pricing.train --data data/raw/freMTPL2freq.csv      # from the raw CSV
+    python -m insurance_pricing.train --splits-dir data/processed           # from prepare's output
 
 Trains a Poisson GLM, the old squared-error XGBoost baseline and the Poisson
 XGBoost on the same split, prints a side-by-side comparison, and saves:
@@ -25,7 +26,7 @@ import xgboost
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 from insurance_pricing import __version__, metrics
-from insurance_pricing.data import TARGET, load_raw, split
+from insurance_pricing.data import TARGET, load_raw, read_splits, split
 from insurance_pricing.features import RAW_COLUMNS
 from insurance_pricing.model import build_pipeline, fit
 
@@ -43,6 +44,8 @@ def evaluate(pipeline, df) -> dict:
         # calibration: portfolio-level actual vs predicted frequency
         "actual_freq": round(float(claims.sum() / expo.sum()), 4),
         "pred_freq": round(float((pred * expo).sum() / expo.sum()), 4),
+        # predicted / actual - 1: +0.05 means total claims are over-predicted by 5%
+        "calibration_error": round(float((pred * expo).sum() / claims.sum() - 1), 4),
         "min_prediction": round(float(pred.min()), 4),
         "rows": len(df),
     }
@@ -59,10 +62,8 @@ def _print_comparison(results: dict) -> None:
     print("pred_freq should match actual_freq; min_prediction should be > 0\n")
 
 
-def main(data_path: str, model_dir: str = "models") -> dict:
-    print(f"Loading {data_path} ...")
-    df = load_raw(data_path)
-    train, val, test = split(df)
+def run(train, val, test, model_dir: str = "models") -> dict:
+    """Fit every model on `train`, evaluate on val/test, save artifacts to model_dir."""
     print(f"Train {len(train):,} | Val {len(val):,} | Test {len(test):,}")
 
     results, models = {}, {}
@@ -102,9 +103,27 @@ def main(data_path: str, model_dir: str = "models") -> dict:
     return results
 
 
+def main(data_path: str, model_dir: str = "models") -> dict:
+    """Raw CSV in: validate, split, then train."""
+    print(f"Loading {data_path} ...")
+    train, val, test = split(load_raw(data_path))
+    return run(train, val, test, model_dir)
+
+
+def main_from_splits(splits_dir: str, model_dir: str = "models") -> dict:
+    """Pre-split folders in (the output of `prepare`), then train."""
+    print(f"Reading splits from {splits_dir} ...")
+    train, val, test = read_splits(splits_dir)
+    return run(train, val, test, model_dir)
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", default="data/raw/freMTPL2freq.csv")
+    parser.add_argument("--splits-dir", help="train from prepare's output instead of the raw CSV")
     parser.add_argument("--model-dir", default="models")
     args = parser.parse_args()
-    main(args.data, args.model_dir)
+    if args.splits_dir:
+        main_from_splits(args.splits_dir, args.model_dir)
+    else:
+        main(args.data, args.model_dir)

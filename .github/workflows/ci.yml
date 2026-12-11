@@ -20,10 +20,10 @@ jobs:
           cache: pip          # reuse downloaded packages between runs
 
       - name: Install the package and dev tools
-        run: pip install -e ".[dev,api,app]"
+        run: pip install -e ".[dev,api,app,aws]"
 
       - name: Lint
-        run: ruff check src tests
+        run: ruff check src tests deploy app.py
 
       - name: Run tests
         run: pytest -q
