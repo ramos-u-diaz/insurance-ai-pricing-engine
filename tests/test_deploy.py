@@ -21,7 +21,9 @@ def cfg():
 # ── Config ───────────────────────────────────────────────────────────────────
 def test_config_derives_names_from_account_and_region(cfg):
     assert cfg.bucket == "insurance-pricing-engine-123456789012-us-east-2"
-    assert cfg.role_arn == f"arn:aws:iam::123456789012:role/{cfg.role_name}"
+    assert cfg.role_arn == (
+        f"arn:aws:iam::123456789012:role/service-role/{cfg.role_name}"
+    )  # SageMaker-created roles live under /service-role/
     assert cfg.raw_s3_uri.startswith("s3://insurance-pricing-engine-123456789012-us-east-2/data/raw/")
     assert cfg.image_uri("abc123") == (
         "123456789012.dkr.ecr.us-east-2.amazonaws.com/insurance-pricing:abc123"
@@ -30,7 +32,7 @@ def test_config_derives_names_from_account_and_region(cfg):
 
 def test_config_role_can_be_overridden():
     cfg = load_config(account_id="123456789012", role_name="OtherRole")
-    assert cfg.role_arn.endswith(":role/OtherRole")
+    assert cfg.role_arn.endswith("/OtherRole")
 
 
 def test_config_file_contains_no_account_id():

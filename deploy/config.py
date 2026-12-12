@@ -18,6 +18,7 @@ class DeployConfig:
     account_id: str
     bucket: str
     role_name: str
+    role_path: str  # e.g. "service-role/" (SageMaker-created roles); "" if none
     raw_key: str
     ecr_repository: str
     keep_last_images: int
@@ -27,7 +28,7 @@ class DeployConfig:
 
     @property
     def role_arn(self) -> str:
-        return f"arn:aws:iam::{self.account_id}:role/{self.role_name}"
+        return f"arn:aws:iam::{self.account_id}:role/{self.role_path}{self.role_name}"
 
     @property
     def raw_s3_uri(self) -> str:
@@ -64,6 +65,7 @@ def load_config(
         account_id=account,
         bucket=raw["aws"]["bucket_template"].format(account_id=account, region=region),
         role_name=role_name or raw["aws"]["role_name"],
+        role_path=raw["aws"].get("role_path", ""),
         raw_key=raw["data"]["raw_key"],
         ecr_repository=raw["ecr"]["repository"],
         keep_last_images=raw["ecr"]["keep_last_images"],

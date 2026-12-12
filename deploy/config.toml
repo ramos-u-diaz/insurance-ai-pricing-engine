@@ -8,6 +8,8 @@ bucket_template = "insurance-pricing-engine-{account_id}-{region}"
 # SageMaker-Insurance-Pricing-Role only has AmazonSageMakerFullAccess, which limits S3 access
 # to buckets with "sagemaker" in the name.) Check any role with `python -m deploy.preflight --role NAME`
 role_name = "AmazonSageMaker-ExecutionRole-20260404T103631"
+# IAM path of the role (part of its ARN). SageMaker-created roles use "service-role/".
+role_path = "service-role/"
 
 [data]
 raw_key = "data/raw/freMTPL2/freMTPL2freq.csv"
