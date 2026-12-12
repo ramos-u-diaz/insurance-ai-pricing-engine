@@ -46,6 +46,7 @@ def evaluate(pipeline, df) -> dict:
         "pred_freq": round(float((pred * expo).sum() / expo.sum()), 4),
         # predicted / actual - 1: +0.05 means total claims are over-predicted by 5%
         "calibration_error": round(float((pred * expo).sum() / claims.sum() - 1), 4),
+        "abs_calibration_error": round(abs(float((pred * expo).sum() / claims.sum() - 1)), 4),
         "min_prediction": round(float(pred.min()), 4),
         "rows": len(df),
     }
