@@ -73,3 +73,5 @@ data/
 *.egg-info/
 __pycache__/
 .pytest_cache/
+deploy/.image_uri
+deploy/.sagemaker_image_uri

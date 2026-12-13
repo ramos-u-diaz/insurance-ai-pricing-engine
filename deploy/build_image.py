@@ -68,6 +68,19 @@ def build_command(image_uri: str, target: str) -> list[str]:
             "--target", target, "-t", image_uri, "."]
 
 
+def push_command(image_uri: str, target: str) -> list[str]:
+    """Build AND push in one go, in the classic Docker manifest format.
+
+    Docker Desktop's default is the newer OCI format. ECR and SageMaker pipeline
+    steps accept it, but SageMaker *endpoints* (CreateModel) reject it with
+    "Unsupported manifest media type application/vnd.oci.image.manifest.v1+json".
+    oci-mediatypes=false forces the format endpoints accept.
+    """
+    return ["docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false",
+            "--target", target, "--output", f"type=registry,name={image_uri},oci-mediatypes=false",
+            "."]
+
+
 def ensure_repository(ecr, cfg: DeployConfig) -> None:
     try:
         ecr.describe_repositories(repositoryNames=[cfg.ecr_repository])
@@ -104,16 +117,16 @@ def main() -> None:
     cfg = load_config()
     uri = cfg.image_uri(image_tag(git_tag(), args.target))
     print(f"Building {uri}")
-    subprocess.run(build_command(uri, args.target), check=True)
 
     if args.skip_push:
+        subprocess.run(build_command(uri, args.target), check=True)
         print("Built locally; skipped push.")
         return
 
     ecr = boto3.client("ecr", region_name=cfg.region)
     ensure_repository(ecr, cfg)
     docker_login(ecr, cfg)
-    subprocess.run(["docker", "push", uri], check=True)
+    subprocess.run(push_command(uri, args.target), check=True)
     uri_file(args.target).write_text(uri)
     print(f"\nPushed: {uri}\n(also saved to {uri_file(args.target).name})")
 

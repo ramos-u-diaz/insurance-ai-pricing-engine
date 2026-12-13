@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from botocore.exceptions import ClientError
 
-from deploy.build_image import build_command, lifecycle_policy
+from deploy.build_image import build_command, lifecycle_policy, push_command
 from deploy.config import load_config
 from deploy.preflight import (
     check_bucket_and_data,
@@ -119,3 +119,10 @@ def test_build_command_targets_linux_amd64_and_the_requested_stage():
     assert "--provenance=false" in cmd
     assert cmd[cmd.index("--target") + 1] == "pipeline"
     assert cmd[cmd.index("-t") + 1] == "repo:tag"
+
+
+def test_push_command_uses_docker_manifest_format_that_endpoints_accept():
+    cmd = push_command("repo/img:tag", "sagemaker")
+    assert "oci-mediatypes=false" in " ".join(cmd)
+    assert "linux/amd64" in cmd
+    assert cmd[cmd.index("--target") + 1] == "sagemaker"
