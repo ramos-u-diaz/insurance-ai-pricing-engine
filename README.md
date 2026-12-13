@@ -2,9 +2,9 @@
 
 ![CI](https://github.com/ramos-u-diaz/insurance-ai-pricing-engine/actions/workflows/ci.yml/badge.svg)
 
-A motor-insurance **claim-frequency model** taken from a notebook to a tested, containerizable
-service: one saved scikit-learn pipeline, a validated REST API, and a Streamlit demo, with a
-Poisson GLM as the actuarial benchmark.
+A motor-insurance **claim-frequency model** taken from a notebook to a tested, containerized
+service, with a SageMaker pipeline that trains, evaluates, gates and registers models, and an
+approval step before anything is deployed. A Poisson GLM is the actuarial benchmark.
 
 Built on the public French motor third-party liability dataset (freMTPL2freq, ~678k policies).
 
@@ -16,16 +16,20 @@ Built on the public French motor third-party liability dataset (freMTPL2freq, ~6
 | Single saved pipeline: feature engineering + encoding + model | Done |
 | Models: Poisson GLM, XGBoost (Poisson objective, exposure-weighted), original XGBoost baseline | Done |
 | Actuarial metrics: Poisson deviance, Gini, calibration by segment | Done |
+| Data validation before splitting (`prepare`) | Done |
 | FastAPI service with request validation (`/predict`, `/predict/batch`, `/health`, `/model-info`) | Done |
-| Streamlit demo that calls the API (no cloud account needed) | Done |
+| Streamlit demo that calls the API | Done |
 | Tests + GitHub Actions CI (ruff + pytest) | Done |
-| `Dockerfile` for the API | Written; image build not yet part of CI |
-| SageMaker pipeline, quality gate, model registry, monitoring | **Planned** (see roadmap) |
+| Docker images: pipeline steps, SageMaker endpoint, local API (one Dockerfile, three stages) | Done; builds are run by hand, not in CI |
+| SageMaker pipeline: prepare, train, evaluate, quality gate, register as `PendingManualApproval` | Done, run end to end |
+| Model Registry with manual approval | Done |
+| Deploy an approved version as a live endpoint, test it, tear it down | Done, run end to end |
+| Drift monitoring | **Planned** |
 | Severity model, pure premium, GLM relativities | **Planned** |
 
 ## Results
 
-Held-out test set (101,702 policies), same split for every model:
+Held-out test set (101,702 policies), same split for every model. Local run:
 
 | Metric | GLM | XGBoost (baseline) | XGBoost (Poisson) |
 |---|---|---|---|
@@ -36,19 +40,22 @@ Held-out test set (101,702 policies), same split for every model:
 
 - The Poisson XGBoost ranks risk best and is well calibrated overall.
 - The original squared-error model under-predicts total claims by about 5% and can output negative frequencies.
-- MAE and RMSE are deliberately not the headline: with ~90% zero-claim policies they reward predicting near zero.
+- MAE and RMSE are deliberately not the headline: with about 95% zero-claim policies they reward predicting near zero.
+- The same code run inside the SageMaker pipeline gave deviance 0.5773 and Gini 0.3421 for the
+  Poisson XGBoost, and 0.6041 / 0.2581 for the GLM. XGBoost is not bit-for-bit reproducible
+  across machines, so small differences are expected.
 - Single run on one split; differences are directional, not precisely quantified.
 
-## Quick start
+## Quick start (local, no cloud account)
 
-Python 3.10+ (developed on 3.12). Windows PowerShell shown; use `source .venv/bin/activate` on macOS/Linux.
+Python 3.11+ (developed on 3.12). Windows PowerShell shown; use `source .venv/bin/activate` on macOS/Linux.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,api,app]"
+python -m pip install -e ".[dev,api,app,aws]"
 
-python -m pytest                      # 70 tests
+python -m pytest                      # 113 tests, no AWS calls
 
 # Put freMTPL2freq.csv at data/raw/freMTPL2freq.csv (public dataset, e.g. on OpenML)
 python -m insurance_pricing.train --data data/raw/freMTPL2freq.csv
@@ -60,31 +67,70 @@ python -m streamlit run app.py                              # terminal 2: demo U
 Training writes `models/model.joblib` (the Poisson XGBoost pipeline), `models/glm.joblib`,
 `metrics.json`, `metadata.json` and calibration tables.
 
-Container (optional; mounts the trained model at run time):
+Note: a running container serves the code baked into its image. Rebuild after changing the code.
+
+## Run it on AWS
+
+### Prerequisites (created by hand, once)
+
+These live in the AWS account, not in this repo:
+
+- An S3 bucket named `insurance-pricing-engine-<account-id>-us-east-2`, with the raw file at
+  `data/raw/freMTPL2/freMTPL2freq.csv`
+- A SageMaker execution role (set `role_name` and `role_path` in `deploy/config.toml`; roles
+  created by SageMaker usually sit under `service-role/`)
+- A model package group named `InsuranceFrequencyModels`
+- AWS credentials on your machine, with permission to use SageMaker, ECR and S3
+- Docker Desktop running
+
+Check the setup (read-only): `python -m deploy.preflight`
+
+### The lifecycle, one command per stage
 
 ```powershell
-docker build -t insurance-pricing-api .
-docker run -p 8000:8000 -v "${PWD}/models:/app/models" insurance-pricing-api
+python -m deploy.build_image                       # build + push the pipeline image to ECR
+python -m deploy.pipeline                          # build the definition, print a summary (changes nothing)
+python -m deploy.pipeline --upsert --start         # create/update the pipeline and start a run
+python -m deploy.pipeline --status                 # watch the run
 ```
 
-Note: a running container serves the code baked into its image. Rebuild after changing the code.
+The run ends with a new version in the model registry, marked `PendingManualApproval`. A person
+approves it (console, or `aws sagemaker update-model-package ... --model-approval-status Approved`).
+Then:
+
+```powershell
+python -m deploy.build_image --target sagemaker    # build + push the serving image
+python -m deploy.endpoint up                       # deploy the newest Approved version (5-10 min)
+python -m deploy.endpoint test                     # send a sample policy
+python -m deploy.endpoint down                     # delete everything it created
+```
 
 ## Repository layout
 
 ```
-src/insurance_pricing/
+src/insurance_pricing/         runs inside containers; knows nothing about AWS
     features.py   bins, derived features, encoders (single source of truth)
-    data.py       load, target, stratified split
+    data.py       validation, loading, target, stratified split, reading/writing split folders
     model.py      the three pipelines + exposure-weighted fit()
     metrics.py    Poisson deviance, Gini, calibration tables
-    train.py      CLI: train all models, compare, save artifacts
-    api.py        FastAPI service
+    prepare.py    command: raw CSV in, validated train/val/test folders out
+    train.py      command: split folders in, models + metrics out
+    evaluate.py   command: model + test split in, evaluation.json out
+    api.py        FastAPI service (also /ping and /invocations for SageMaker)
+    serve.py      entry point for the SageMaker endpoint container
+deploy/                        runs on your laptop; controls AWS; not in the images
+    config.toml   names and settings (no account IDs)
+    config.py     reads config, looks up the account at run time
+    preflight.py  read-only checks before spending money
+    build_image.py build and push images to ECR
+    pipeline.py   the SageMaker pipeline definition
+    endpoint.py   up / test / status / down for the live endpoint
 app.py            Streamlit client for the API
-tests/            pytest suite (features, models, metrics, API, app)
-Dockerfile        API image (model mounted at run time)
+tests/            pytest suite, including offline tests of the pipeline definition
+Dockerfile        stages: base, pipeline, sagemaker, api
 notebooks/        original EDA and experiments (historical)
 scripts/, pipeline.py, requirements.txt
-                  first version, built for SageMaker script mode (being replaced)
+                  first version, built for SageMaker script mode (superseded; kept for history)
 ```
 
 ## Engineering decisions
@@ -95,6 +141,11 @@ Short version here; reasoning in [ARCHITECTURE.md](ARCHITECTURE.md).
 - **Poisson objective with exposure weights** instead of squared error on a clipped rate.
 - **Raw inputs only at the API**; derived features are computed inside the model.
 - **Validation at the API boundary** (types, ranges, categories) with clear 422 errors.
+- **The package knows nothing about AWS.** Each command reads and writes ordinary folders;
+  SageMaker only maps S3 locations to those folders.
+- **Custom container image tagged with the git commit**, so every run traces to exact code.
+- **Quality gate, then human approval.** The pipeline registers a model only if it passes
+  metric checks, and only an approved version can be deployed.
 - **Model not baked into the image**; version and metrics exposed at `/model-info`.
 
 Two defects found and fixed along the way, both now covered by regression tests:
@@ -107,17 +158,17 @@ Two defects found and fixed along the way, both now covered by regression tests:
 
 ## Roadmap
 
-1. SageMaker pipeline as a thin wrapper around this package, config-driven, with a
-   metric-based quality gate before registering a model
-2. Model Registry with approval and versioned deployment, plus drift monitoring and teardown scripts
+1. Drift monitoring on the endpoint, on a schedule, with alerts
+2. Run the pipeline on a trigger (new data or a schedule) instead of by hand
 3. GLM relativities and factor curves; partial dependence and SHAP for the XGBoost model
 4. Severity model and pure premium (frequency x severity)
+5. Build images in CI; create the AWS prerequisites from code
 
 ## Notes on cost
 
-No AWS resources are currently running. The first version of this project ran on SageMaker
-(pipeline, endpoint, Model Monitor) and was torn down to avoid idle charges; the local stack
-above needs no cloud account.
+Nothing is left running. A pipeline run costs well under a dollar. A live endpoint bills
+about $0.12 per hour while it exists, so `python -m deploy.endpoint down` deletes it after
+testing. The pipeline definition and registry entries cost nothing to keep.
 
 ---
 

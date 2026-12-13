@@ -7,30 +7,101 @@ For setup and results see the [README](README.md).
 
 ```mermaid
 flowchart LR
-    CSV[freMTPL2freq.csv] --> TRAIN[train.py<br/>load, split, fit, evaluate]
-    TRAIN --> ART[(models/<br/>model.joblib, glm.joblib,<br/>metrics.json, metadata.json)]
-    ART --> API[FastAPI service<br/>api.py]
-    API --> UI[Streamlit app<br/>app.py]
-    API --> OTHER[Any other client]
+    RAW[(S3: raw CSV)] --> PREP[Prepare<br/>validate + split]
+    PREP --> TRAIN[Train<br/>GLM + 2 XGBoost]
+    TRAIN --> EVAL[Evaluate<br/>test-set metrics]
+    EVAL --> GATE{Quality gate}
+    GATE -- fail --> STOP[Stop: nothing registered]
+    GATE -- pass --> REG[(Model Registry<br/>PendingManualApproval)]
+    REG --> APPROVE[Person approves]
+    APPROVE --> EP[SageMaker endpoint<br/>/ping + /invocations]
+    EP --> CLIENT[Any client]
 ```
 
-Training and serving share one package, `insurance_pricing`. The only things that cross from
-training to serving are files in `models/`.
+Training, evaluation and serving share one package, `insurance_pricing`. Between stages, the
+only thing that moves is files: folders of CSVs, a model archive, a JSON report.
+
+## Two kinds of code
+
+| | `src/insurance_pricing/` | `deploy/` |
+|---|---|---|
+| Job | Does the work: validate, train, evaluate, serve | Controls AWS: build images, define the pipeline, start and stop things |
+| Runs | Inside containers (SageMaker, Docker, your laptop) | On your laptop |
+| In the images | Yes | No (`.dockerignore` excludes it) |
+| Knows about AWS | No | Yes |
+
+The package works the same on a laptop, in CI and in SageMaker. `deploy/` is the remote control.
 
 ## Components
 
 | Component | Responsibility |
 |---|---|
 | `features.py` | Bin edges and labels, derived columns, fixed category lists, one-hot encoders. Nothing else defines these |
-| `data.py` | Reads the CSV, builds the frequency target, stratified train/val/test split |
+| `data.py` | Raw-data validation, frequency target, stratified split, reading and writing the split folders |
 | `model.py` | Builds three pipelines (`poisson`, `glm`, `baseline`) and the exposure-weighted `fit()` |
 | `metrics.py` | Exposure-aware Poisson deviance, normalized Gini, actual-vs-predicted tables |
-| `train.py` | Command-line entry point: trains all models on the same split, prints a comparison, saves artifacts |
+| `prepare.py` | Command: raw CSV (or folder) in, validated split folders and a summary out |
+| `train.py` | Command: split folders in, trains all models on the same split, saves artifacts |
+| `evaluate.py` | Command: model archive and test split in, `evaluation.json` out |
 | `api.py` | Loads the saved pipeline once, validates requests, returns predictions |
+| `serve.py` | Starts the API on port 8080 for a SageMaker endpoint |
 | `app.py` | UI only: sends 7 raw fields, renders the response. No model logic |
 
-Entry points are `train.py` (`python -m insurance_pricing.train`) and `api.py` (via uvicorn).
-Everything else is a library they call.
+`prepare`, `train` and `evaluate` are entry points (`python -m insurance_pricing.<name>`), and
+so is the API (via uvicorn). Everything else is a library they call.
+
+## The SageMaker layer
+
+Each pipeline step is a fresh machine that starts our image and runs one command. SageMaker's
+only job is to copy S3 data into the folders the command reads and copy its output folders back.
+
+| Step | Command | Reads | Writes |
+|---|---|---|---|
+| Prepare | `insurance_pricing.prepare` | raw CSV | `train/`, `val/`, `test/` folders |
+| Train | `insurance_pricing.train` | the split folders | `model.joblib`, `glm.joblib`, `metrics.json`, `metadata.json` (zipped by SageMaker into `model.tar.gz`) |
+| Evaluate | `insurance_pricing.evaluate` | `model.tar.gz`, the `test` split only | `evaluation.json` |
+| QualityGate | none | `evaluation.json` | pass or fail |
+| RegisterModel | none | model archive, `evaluation.json` | a registry version, `PendingManualApproval` |
+
+Steps are ordered because each takes the previous step's output location as input. The gate
+reads numbers from `evaluation.json`. All outputs for a run go under `pipeline/runs/<execution id>/`
+so runs never overwrite each other.
+
+The quality gate (thresholds are pipeline parameters, overridable per run):
+
+1. Poisson Gini is at least 0.30
+2. Absolute calibration error is at most 0.05
+3. Poisson Gini is at least the GLM's Gini (the complex model has to beat the benchmark)
+
+## Images
+
+One `Dockerfile`, several stages built from a shared `base` (Python plus the installed package):
+
+| Stage | Used for | Notes |
+|---|---|---|
+| `pipeline` | The three pipeline steps | Runs as root so it can write to the folders SageMaker mounts |
+| `sagemaker` | The live endpoint | Adds FastAPI, runs as a non-root user, starts `serve.py` on port 8080 |
+| `api` | Local API container | Default stage; port 8000 |
+
+Images are tagged with the git commit (with `-dirty` if there are uncommitted changes, and a
+`-sagemaker` suffix on the serving image), so a registry version traces to exact code. An ECR
+lifecycle rule keeps only the newest few images.
+
+SageMaker endpoints reject the newer OCI image format that Docker Desktop writes by default
+(`Unsupported manifest media type application/vnd.oci.image.manifest.v1+json`).
+`build_image.py` pushes with `oci-mediatypes=false` to get the Docker format.
+
+## Registry, approval and deployment
+
+- Every passing pipeline run adds a version to the `InsuranceFrequencyModels` group as
+  `PendingManualApproval`, with the evaluation metrics attached.
+- A person approves a version. This is the governance step: the gate checks numbers, the
+  approver checks everything numbers do not show.
+- `deploy/endpoint.py up` deploys only an `Approved` version: it reads the model files location
+  from the registry entry, pairs it with the serving image, and creates a SageMaker model,
+  endpoint config and endpoint. `down` deletes all three.
+- The model is not baked into the serving image. SageMaker unpacks `model.tar.gz` into
+  `/opt/ml/model`, and the container reports the registry version at `/model-info`.
 
 ## The saved pipeline
 
@@ -63,11 +134,19 @@ squared-error model on a clipped rate under-predicted total claims by about 5%.
 
 **GLM as a benchmark, not an afterthought.** A Poisson GLM (unpenalized, banded factors) is the
 industry reference point. XGBoost has to justify its complexity against it on the same split and
-metrics. The GLM also produces relativities, planned as the next analysis.
+metrics, and the quality gate enforces it. The GLM also produces relativities, planned as the
+next analysis.
 
-**Metrics chosen for the problem.** With roughly 90% zero-claim policies, MAE and RMSE favor
+**Metrics chosen for the problem.** With roughly 95% zero-claim policies, MAE and RMSE favor
 models that predict near zero. Poisson deviance (overall fit), Gini (ranking) and calibration
 (does predicted add up to actual) answer the questions pricing actually asks.
+
+**Commands read and write folders.** The commands take paths for their inputs and outputs and
+know nothing about S3 or SageMaker. That keeps them testable on a laptop and lets SageMaker map
+S3 to folders on its side.
+
+**Validate before splitting.** `prepare` stops on bad raw data (missing columns, nulls,
+non-positive exposure, unknown categories) so a bad file fails in the first step, not after training.
 
 **Raw inputs only at the API boundary.** Clients cannot send derived features such as age bands;
 the request is rejected. This removes a whole class of client/model disagreement.
@@ -75,13 +154,11 @@ the request is rejected. This removes a whole class of client/model disagreement
 **Validation at the boundary.** Pydantic enforces types, ranges and allowed categories. Bad input
 gets a 422 with a specific message instead of a silent wrong score.
 
-**Model is not baked into the container.** The image holds code and dependencies; the model file
-is mounted (later: pulled from a registry). One image can serve any model version, and
-`/model-info` reports which one. `metadata.json` records training library versions and the API
-warns on a mismatch.
-
 **Fail at startup.** If the model file is missing the service refuses to start, rather than
-running without a model.
+running without a model. `metadata.json` records training library versions and the API warns on a mismatch.
+
+**No account IDs in the repo.** The AWS account is looked up from your credentials at run time,
+and names live in `config.toml`.
 
 ## Testing and CI
 
@@ -90,11 +167,17 @@ running without a model.
 | Features | Every bin boundary, encoder behavior for single rows, unknown categories, out-of-range values |
 | Models | Positive predictions, single row equals batch, save/load round trip, portfolio calibration |
 | Metrics | Gini and deviance on known cases, calibration tables |
-| API | Valid and invalid requests, batch limits, startup failure without a model |
+| Stage commands | `prepare` and `evaluate` on small synthetic data; raw-data validation rules |
+| API | Valid and invalid requests, batch limits, SageMaker routes, startup failure without a model |
 | App | Headless run against a fake API: success, validation error, API down, outdated API |
+| Deploy | Config, role ARN, build command format, registry version selection (fake AWS client) |
+| Pipeline | The definition builds offline with the right steps, gate and approval status; no run on import |
 
-All run on small synthetic data, so CI needs no dataset and no cloud access. GitHub Actions runs
-`ruff` and `pytest` on every push and pull request.
+All run on small synthetic data with no AWS calls, so CI needs no dataset and no cloud access.
+GitHub Actions runs `ruff` and `pytest` on every push and pull request.
+
+Tests with a fake AWS client prove our logic but not AWS's behavior. The image-format error above
+only appeared on a real `CreateModel` call. Those checks are done by hand for now.
 
 Regression tests exist for the two real defects found during the refactor (single-row encoding,
 double-counted exposure).
@@ -105,9 +188,12 @@ double-counted exposure).
 |---|---|
 | Package, pipelines, metrics, tests, CI | Done |
 | API, Streamlit client | Done |
-| Docker image build in CI | Not yet |
-| SageMaker pipeline with quality gate | Planned |
-| Model registry with approval | Planned |
+| SageMaker pipeline with quality gate | Done, run end to end |
+| Model registry with approval | Done |
+| Endpoint deployed from the registry, tested, torn down | Done |
+| Image builds in CI | Not yet (run by hand) |
+| AWS prerequisites (bucket, role, registry group) as code | Not yet (created by hand) |
+| Scheduled or triggered pipeline runs | Planned |
 | Drift monitoring | Planned |
 | Relativities, partial dependence, SHAP | Planned |
 | Severity model and pure premium | Planned |
@@ -116,5 +202,5 @@ double-counted exposure).
 
 `scripts/`, `pipeline.py` and `requirements.txt` are the first version, written for SageMaker
 script mode (container paths like `/opt/ml/...`, runtime `pip install`, hardcoded account and
-bucket). They are kept for history and will be replaced by thin wrappers that call this package.
+bucket). They are superseded by `src/insurance_pricing/` and `deploy/` and kept for history.
 The first version's SageMaker resources were deleted to avoid idle cost.
