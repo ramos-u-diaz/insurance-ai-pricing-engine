@@ -25,6 +25,8 @@ class DeployConfig:
     pipeline_name: str
     model_package_group: str
     instance_type: str
+    endpoint_name: str = "insurance-frequency-endpoint"
+    serving_instance_type: str = "ml.m5.large"
 
     @property
     def role_arn(self) -> str:
@@ -72,4 +74,6 @@ def load_config(
         pipeline_name=raw["pipeline"]["name"],
         model_package_group=raw["pipeline"]["model_package_group"],
         instance_type=raw["pipeline"]["instance_type"],
+        endpoint_name=raw.get("endpoint", {}).get("name", "insurance-frequency-endpoint"),
+        serving_instance_type=raw.get("endpoint", {}).get("instance_type", "ml.m5.large"),
     )

@@ -22,3 +22,8 @@ keep_last_images = 5      # older images are deleted automatically (storage cost
 name = "InsuranceFrequencyPipeline"
 model_package_group = "InsuranceFrequencyModels"
 instance_type = "ml.m5.xlarge"
+
+[endpoint]
+# The live endpoint. It bills every hour it exists: always run `python -m deploy.endpoint down`.
+name = "insurance-frequency-endpoint"
+instance_type = "ml.m5.large"
