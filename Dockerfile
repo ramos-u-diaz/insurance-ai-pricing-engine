@@ -1,6 +1,7 @@
 # One Dockerfile, two images (two "stages"):
 #
 #   docker build --target pipeline -t insurance-pricing-pipeline .   # SageMaker pipeline steps
+#   docker build --target sagemaker -t insurance-pricing-serve .     # SageMaker endpoint
 #   docker build -t insurance-pricing-api .                          # serving API (default: last stage)
 #
 # The model file is NOT baked in; it is mounted (or pulled) at run time.
@@ -17,6 +18,17 @@ RUN pip install --no-cache-dir .
 # Runs as root on purpose: SageMaker mounts /opt/ml/processing folders that a
 # non-root user may not be able to write to.
 FROM base AS pipeline
+
+# ── SageMaker endpoint image: same app, but speaks SageMaker's /ping + /invocations
+# on port 8080. The model is NOT baked in: SageMaker unpacks it into /opt/ml/model.
+FROM base AS sagemaker
+
+RUN pip install --no-cache-dir ".[api]"
+RUN useradd --create-home appuser
+USER appuser
+
+EXPOSE 8080
+ENTRYPOINT ["python", "-m", "insurance_pricing.serve"]
 
 # ── API image (default target): adds FastAPI and runs as a non-root user ─────
 FROM base AS api

@@ -133,3 +133,17 @@ def predict_batch(body: BatchRequest, request: Request) -> BatchPrediction:
         expected_claims_per_year=_score(request, body.policies),
         model_version=request.app.state.version,
     )
+
+
+# ── SageMaker serving contract ───────────────────────────────────────────────
+# A SageMaker endpoint talks to its container through exactly two routes on
+# port 8080: GET /ping (is it ready?) and POST /invocations (score this).
+@app.get("/ping")
+def ping(request: Request) -> dict:
+    return health(request)
+
+
+@app.post("/invocations", response_model=BatchPrediction)
+def invocations(body: BatchRequest, request: Request) -> BatchPrediction:
+    """Same input and output as /predict/batch: {"policies": [...]}."""
+    return predict_batch(body, request)

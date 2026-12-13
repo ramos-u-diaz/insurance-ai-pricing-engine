@@ -95,3 +95,16 @@ def test_service_fails_to_start_without_a_model(monkeypatch, tmp_path):
     monkeypatch.setenv("MODEL_PATH", str(tmp_path / "missing.joblib"))
     with pytest.raises(FileNotFoundError), TestClient(app):
         pass
+
+
+# ── SageMaker serving contract ───────────────────────────────────────────────
+def test_ping_for_sagemaker(client):
+    assert client.get("/ping").status_code == 200
+
+
+def test_invocations_matches_batch(client):
+    body = {"policies": [VALID, {**VALID, "Area": "F"}]}
+    a = client.post("/invocations", json=body).json()
+    b = client.post("/predict/batch", json=body).json()
+    assert a == b
+    assert len(a["expected_claims_per_year"]) == 2

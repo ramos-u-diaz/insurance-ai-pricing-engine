@@ -18,7 +18,17 @@ from pathlib import Path
 
 from deploy.config import DeployConfig, load_config
 
-IMAGE_URI_FILE = Path(__file__).with_name(".image_uri")
+IMAGE_URI_FILE = Path(__file__).with_name(".image_uri")  # the pipeline image
+
+
+def image_tag(base_tag: str, target: str) -> str:
+    """Pipeline image keeps the plain git tag; other targets get a suffix (abc123-sagemaker)."""
+    return base_tag if target == "pipeline" else f"{base_tag}-{target}"
+
+
+def uri_file(target: str) -> Path:
+    """Where the pushed image URI is remembered (pipeline: .image_uri, else .<target>_image_uri)."""
+    return IMAGE_URI_FILE if target == "pipeline" else IMAGE_URI_FILE.with_name(f".{target}_image_uri")
 
 
 def git_tag() -> str:
@@ -92,7 +102,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config()
-    uri = cfg.image_uri(git_tag())
+    uri = cfg.image_uri(image_tag(git_tag(), args.target))
     print(f"Building {uri}")
     subprocess.run(build_command(uri, args.target), check=True)
 
@@ -104,8 +114,8 @@ def main() -> None:
     ensure_repository(ecr, cfg)
     docker_login(ecr, cfg)
     subprocess.run(["docker", "push", uri], check=True)
-    IMAGE_URI_FILE.write_text(uri)
-    print(f"\nPushed: {uri}\n(also saved to {IMAGE_URI_FILE.name})")
+    uri_file(args.target).write_text(uri)
+    print(f"\nPushed: {uri}\n(also saved to {uri_file(args.target).name})")
 
 
 if __name__ == "__main__":
