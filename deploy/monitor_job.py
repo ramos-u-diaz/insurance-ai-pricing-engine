@@ -18,6 +18,8 @@ import re
 import sys
 import time
 
+from botocore.exceptions import WaiterError
+
 from deploy.config import DeployConfig, load_config
 from deploy.endpoint import latest_approved, model_data_url
 from deploy.pipeline import read_image_uri
@@ -66,6 +68,9 @@ def job_request(cfg: DeployConfig, image_uri: str, job_name: str, *, reference: 
                 "--current", f"{PROC}/current/{current_file}",
                 "--model-dir", f"{PROC}/model",
                 "--output-dir", f"{PROC}/output",
+                # ALERT makes the job exit with an error, so SageMaker marks it Failed and the
+                # "failed drift job" alert fires. The table is also printed to the job's logs.
+                "--fail-on-alert",
             ],
         },
         "ProcessingResources": {"ClusterConfig": {
@@ -106,21 +111,39 @@ def main() -> None:
     print(f"Current          : {args.current}")
     sm.create_processing_job(**request)
     print(f"Started {job_name}; waiting (a few minutes)...")
-    sm.get_waiter("processing_job_completed_or_stopped").wait(
-        ProcessingJobName=job_name, WaiterConfig={"Delay": 15, "MaxAttempts": 80})
+    try:
+        sm.get_waiter("processing_job_completed_or_stopped").wait(
+            ProcessingJobName=job_name, WaiterConfig={"Delay": 15, "MaxAttempts": 80})
+    except WaiterError as exc:
+        # The waiter also raises when the job ends Failed. That is expected when the
+        # drift status is ALERT, so carry on and look at the job and its report.
+        if "Max attempts exceeded" in str(exc):
+            raise
 
     job = sm.describe_processing_job(ProcessingJobName=job_name)
-    if job["ProcessingJobStatus"] != "Completed":
-        sys.exit(f"Job {job['ProcessingJobStatus']}: {job.get('FailureReason', 'no reason given')}")
+    status = job["ProcessingJobStatus"]
 
     report_uri = f"s3://{cfg.bucket}/monitoring/{job_name}/drift_report.json"
     bucket, key = report_uri[len("s3://"):].split("/", 1)
-    body = boto3.client("s3", region_name=cfg.region).get_object(Bucket=bucket, Key=key)["Body"]
-    from insurance_pricing.monitor import print_summary
+    s3 = boto3.client("s3", region_name=cfg.region)
+    try:  # a job that ends in ALERT is marked Failed, so look for the report either way
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"]
+    except s3.exceptions.NoSuchKey:
+        body = None
 
-    print()
-    print_summary(json.loads(body.read()))
-    print(f"\nFull report: {report_uri}")
+    if body is not None:
+        from insurance_pricing.monitor import print_summary
+
+        print()
+        print_summary(json.loads(body.read()))
+        print(f"\nFull report: {report_uri}")
+        if status == "Failed":
+            print("(SageMaker shows this job as Failed on purpose: ALERT status fails the job.)")
+    elif status != "Completed":
+        sys.exit(f"Job {status}: {job.get('FailureReason', 'no reason given')}\n"
+                 "No report was uploaded. The job's logs in CloudWatch have the details.")
+    else:
+        sys.exit(f"Job completed but no report found at {report_uri}")
 
 
 if __name__ == "__main__":

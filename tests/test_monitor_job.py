@@ -39,3 +39,8 @@ def test_job_runs_the_monitor_command_on_the_right_inputs(cfg):
 def test_job_has_a_runtime_cap(cfg):
     req = job_request(cfg, "img:1", "j", reference="s3://b/r.csv", current="s3://b/c.csv", model=MODEL)
     assert req["StoppingCondition"]["MaxRuntimeInSeconds"] <= 3600
+
+
+def test_alert_status_fails_the_job_so_the_failure_alert_fires(cfg):
+    req = job_request(cfg, "img:1", "j", reference="s3://b/r.csv", current="s3://b/c.csv", model=MODEL)
+    assert "--fail-on-alert" in req["AppSpecification"]["ContainerArguments"]
