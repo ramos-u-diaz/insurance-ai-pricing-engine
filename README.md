@@ -20,11 +20,11 @@ Built on the public French motor third-party liability dataset (freMTPL2freq, ~6
 | FastAPI service with request validation (`/predict`, `/predict/batch`, `/health`, `/model-info`) | Done |
 | Streamlit demo that calls the API | Done |
 | Tests + GitHub Actions CI (ruff + pytest) | Done |
-| Docker images: pipeline steps, SageMaker endpoint, local API (one Dockerfile, three stages) | Done; builds are run by hand, not in CI |
+| Docker images: pipeline steps and drift check, SageMaker endpoint, local API (one Dockerfile, three stages) | Done; builds are run by hand, not in CI |
 | SageMaker pipeline: prepare, train, evaluate, quality gate, register as `PendingManualApproval` | Done, run end to end |
 | Model Registry with manual approval | Done |
 | Deploy an approved version as a live endpoint, test it, tear it down | Done, run end to end |
-| Drift monitoring | **Planned** |
+| Drift monitoring: PSI on inputs and predictions, run as a scheduled SageMaker job, emails on ALERT | Done |
 | Severity model, pure premium, GLM relativities | **Planned** |
 
 ## Results
@@ -55,7 +55,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev,api,app,aws]"
 
-python -m pytest                      # 113 tests, no AWS calls
+python -m pytest                      # 132 tests, no AWS calls
 
 # Put freMTPL2freq.csv at data/raw/freMTPL2freq.csv (public dataset, e.g. on OpenML)
 python -m insurance_pricing.train --data data/raw/freMTPL2freq.csv
@@ -73,7 +73,8 @@ Note: a running container serves the code baked into its image. Rebuild after ch
 
 ### Prerequisites (created by hand, once)
 
-These live in the AWS account, not in this repo:
+These live in the AWS account, not in this repo. The exact commands, including the admin-only
+steps for drift monitoring, are in [docs/AWS_SETUP.md](docs/AWS_SETUP.md).
 
 - An S3 bucket named `insurance-pricing-engine-<account-id>-us-east-2`, with the raw file at
   `data/raw/freMTPL2/freMTPL2freq.csv`
@@ -105,6 +106,27 @@ python -m deploy.endpoint test                     # send a sample policy
 python -m deploy.endpoint down                     # delete everything it created
 ```
 
+### Drift monitoring
+
+Drift means the data the model is scoring no longer looks like the data it was trained on.
+The check computes the Population Stability Index (PSI) for each input and for the model's
+predictions: below 0.10 is OK, 0.10 to 0.25 a warning, above 0.25 an ALERT.
+
+```powershell
+# locally, on any two CSVs
+python -m insurance_pricing.monitor --reference data/processed/train/train.csv --current recent.csv --model-dir models
+
+# in AWS, as a job (reference = training data behind the newest Approved model)
+python -m deploy.monitor_job --current s3://<bucket>/monitoring/incoming/recent.csv
+
+# automatically, every Monday (needs the one-time admin setup in docs/AWS_SETUP.md)
+python -m deploy.schedule create
+```
+
+The scheduled job reads `monitoring/incoming/latest.csv` in the bucket, so whatever delivers your
+recent policies should overwrite that file. An ALERT fails the job on purpose, and a rule emails
+you about failed `drift-...` jobs. The report is saved to `monitoring/<job name>/drift_report.json`.
+
 ## Repository layout
 
 ```
@@ -116,6 +138,7 @@ src/insurance_pricing/         runs inside containers; knows nothing about AWS
     prepare.py    command: raw CSV in, validated train/val/test folders out
     train.py      command: split folders in, models + metrics out
     evaluate.py   command: model + test split in, evaluation.json out
+    monitor.py    command: reference CSV + current CSV in, drift_report.json out (PSI)
     api.py        FastAPI service (also /ping and /invocations for SageMaker)
     serve.py      entry point for the SageMaker endpoint container
 deploy/                        runs on your laptop; controls AWS; not in the images
@@ -125,7 +148,10 @@ deploy/                        runs on your laptop; controls AWS; not in the ima
     build_image.py build and push images to ECR
     pipeline.py   the SageMaker pipeline definition
     endpoint.py   up / test / status / down for the live endpoint
+    monitor_job.py run the drift check as a SageMaker processing job
+    schedule.py   weekly drift check via EventBridge Scheduler
 app.py            Streamlit client for the API
+docs/             AWS_SETUP.md: one-time account setup and admin commands
 tests/            pytest suite, including offline tests of the pipeline definition
 Dockerfile        stages: base, pipeline, sagemaker, api
 notebooks/        original EDA and experiments (historical)
@@ -158,8 +184,8 @@ Two defects found and fixed along the way, both now covered by regression tests:
 
 ## Roadmap
 
-1. Drift monitoring on the endpoint, on a schedule, with alerts
-2. Run the pipeline on a trigger (new data or a schedule) instead of by hand
+1. Capture the endpoint's live requests (data capture) so the drift check reads real traffic
+2. Run the pipeline on a trigger (new data or drift) instead of by hand
 3. GLM relativities and factor curves; partial dependence and SHAP for the XGBoost model
 4. Severity model and pure premium (frequency x severity)
 5. Build images in CI; create the AWS prerequisites from code

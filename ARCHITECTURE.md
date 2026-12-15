@@ -16,6 +16,9 @@ flowchart LR
     REG --> APPROVE[Person approves]
     APPROVE --> EP[SageMaker endpoint<br/>/ping + /invocations]
     EP --> CLIENT[Any client]
+    TIMER[Weekly schedule] --> DRIFT[Drift check job<br/>PSI vs training data]
+    REG -.-> DRIFT
+    DRIFT -- ALERT --> MAIL[Email alert]
 ```
 
 Training, evaluation and serving share one package, `insurance_pricing`. Between stages, the
@@ -43,6 +46,7 @@ The package works the same on a laptop, in CI and in SageMaker. `deploy/` is the
 | `prepare.py` | Command: raw CSV (or folder) in, validated split folders and a summary out |
 | `train.py` | Command: split folders in, trains all models on the same split, saves artifacts |
 | `evaluate.py` | Command: model archive and test split in, `evaluation.json` out |
+| `monitor.py` | Command: reference CSV and current CSV in, `drift_report.json` out |
 | `api.py` | Loads the saved pipeline once, validates requests, returns predictions |
 | `serve.py` | Starts the API on port 8080 for a SageMaker endpoint |
 | `app.py` | UI only: sends 7 raw fields, renders the response. No model logic |
@@ -102,6 +106,32 @@ SageMaker endpoints reject the newer OCI image format that Docker Desktop writes
   endpoint config and endpoint. `down` deletes all three.
 - The model is not baked into the serving image. SageMaker unpacks `model.tar.gz` into
   `/opt/ml/model`, and the container reports the registry version at `/model-info`.
+
+## Drift monitoring
+
+Drift is a question about inputs: does what the model is being asked to score still look like
+what it was trained on? It is separate from retraining. It tells you when to look, and it needs
+no claims data, so it can run the week the book changes.
+
+- `monitor.py` computes PSI (Population Stability Index) per input feature, and on the model's
+  predictions. Bins come from the reference data's deciles; categories are compared by share.
+  PSI below 0.10 is OK, 0.10 to 0.25 WARN, above 0.25 ALERT.
+- The reference is the training split behind the newest Approved registry version, so the check
+  always compares against what the live model actually learned from. Scoring both sets with the
+  model catches shifts in the shape of the output that a comparison of averages misses.
+- `deploy/monitor_job.py` runs the same command as a SageMaker Processing job on the pipeline
+  image (a temporary machine; nothing runs between checks). It never calls the live endpoint.
+- `deploy/schedule.py` creates an EventBridge Scheduler rule that starts that job weekly against
+  `monitoring/incoming/latest.csv`. The schedule stores the model and reference it was created
+  with, so it is re-created after approving a new version.
+- **Alerting:** an ALERT makes the job exit with an error, SageMaker marks it Failed, and an
+  EventBridge rule on failed `drift-...` jobs publishes to an SNS topic that emails you. A crashed
+  job raises the same alert. The report is uploaded even when the job fails.
+- Retraining triggers are separate: a schedule, drift, or worse predicted-vs-actual once claims
+  have developed. PSI cannot say the model is wrong, only that its inputs have moved.
+
+Setup that needs admin permissions (the scheduler's role, the SNS topic and rule) is documented in
+[docs/AWS_SETUP.md](docs/AWS_SETUP.md). The laptop user is deliberately not allowed to create roles.
 
 ## The saved pipeline
 
@@ -170,7 +200,8 @@ and names live in `config.toml`.
 | Stage commands | `prepare` and `evaluate` on small synthetic data; raw-data validation rules |
 | API | Valid and invalid requests, batch limits, SageMaker routes, startup failure without a model |
 | App | Headless run against a fake API: success, validation error, API down, outdated API |
-| Deploy | Config, role ARN, build command format, registry version selection (fake AWS client) |
+| Drift | PSI on identical, resampled and shifted data; category shifts; prediction drift; report file |
+| Deploy | Config, role ARN, build command format, registry version selection, drift job request, schedule policies (fake AWS client) |
 | Pipeline | The definition builds offline with the right steps, gate and approval status; no run on import |
 
 All run on small synthetic data with no AWS calls, so CI needs no dataset and no cloud access.
@@ -193,8 +224,9 @@ double-counted exposure).
 | Endpoint deployed from the registry, tested, torn down | Done |
 | Image builds in CI | Not yet (run by hand) |
 | AWS prerequisites (bucket, role, registry group) as code | Not yet (created by hand) |
-| Scheduled or triggered pipeline runs | Planned |
-| Drift monitoring | Planned |
+| Scheduled or triggered pipeline runs (retraining) | Planned |
+| Drift monitoring: scheduled job, report, email alert | Done, tested end to end |
+| Endpoint data capture feeding the drift check | Not yet (the check reads a file in S3) |
 | Relativities, partial dependence, SHAP | Planned |
 | Severity model and pure premium | Planned |
 
