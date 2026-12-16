@@ -20,6 +20,7 @@ api = ["fastapi>=0.110", "uvicorn>=0.29"]
 app = ["streamlit>=1.32", "requests>=2.31"]
 # SageMaker SDK v3 changed the pipeline API; stay on v2 until we migrate
 aws = ["boto3>=1.34", "sagemaker>=2.200,<3"]
+analysis = ["matplotlib>=3.8"]
 dev = ["pytest>=8.0", "ruff>=0.5", "httpx>=0.27"]
 
 [tool.setuptools.packages.find]
