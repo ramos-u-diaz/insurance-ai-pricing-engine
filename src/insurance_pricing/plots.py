@@ -16,6 +16,7 @@ GRID = "#ececec"
 AXIS = "#bdbdbd"
 GLM_COLOR = "#257de0"      # slot 1: blue
 ONE_WAY_COLOR = "#f47230"  # slot 2: orange
+XGB_COLOR = "#00b894"      # slot 3: aqua
 
 
 def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path:
@@ -33,6 +34,7 @@ def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path
     from matplotlib.ticker import NullLocator
 
     factors = FEATURE_SETS["glm"]["categorical"]
+    compare = "xgb_relativity" in table.columns  # GLM vs XGBoost chart; one-way is left out
     fig, axes = plt.subplots(2, 3, figsize=(14, 8.2), facecolor=SURFACE)
     fig.subplots_adjust(left=0.06, right=0.985, top=0.84, bottom=0.09, wspace=0.18, hspace=0.42)
 
@@ -53,15 +55,17 @@ def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path
         ax.set_axisbelow(True)
         ax.axhline(1.0, color=AXIS, linewidth=1.0, zorder=1)
 
-        ax.plot(x, rows["one_way_relativity"], color=ONE_WAY_COLOR, linewidth=1.6 if ordered else 0,
-                marker="D", markersize=6.5, markeredgecolor=SURFACE, markeredgewidth=1.2, zorder=3)
+        other_column = "xgb_relativity" if compare else "one_way_relativity"
+        ax.plot(x, rows[other_column], color=XGB_COLOR if compare else ONE_WAY_COLOR,
+                linewidth=1.6 if ordered else 0, marker="s" if compare else "D", markersize=6.5,
+                markeredgecolor=SURFACE, markeredgewidth=1.2, zorder=5 if compare else 3)
         ax.errorbar(x, glm, yerr=yerr, color=GLM_COLOR, linewidth=2.0 if ordered else 0,
                     marker="o", markersize=8, markeredgecolor=SURFACE, markeredgewidth=1.2,
                     elinewidth=1.4, capsize=0, zorder=4)
 
         # label only the extremes of the GLM series, away from the other series so nothing collides
         base_index = int(np.argmax(rows["is_base"]))
-        one_way = rows["one_way_relativity"].to_numpy()
+        one_way = rows[other_column].to_numpy()
         for i in {int(np.argmax(glm)), int(np.argmin(glm))} - {base_index}:
             if i == len(rows) - 1 and ordered:  # last point: put the label to its right, in the margin
                 offset, align, va = (11, 0), "left", "center"
@@ -90,8 +94,9 @@ def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path
     handles = [
         Line2D([0], [0], color=GLM_COLOR, marker="o", markersize=8, linewidth=2,
                markeredgecolor=SURFACE, label="GLM relativity (95% interval)"),
-        Line2D([0], [0], color=ONE_WAY_COLOR, marker="D", markersize=6.5, linewidth=1.6,
-               markeredgecolor=SURFACE, label="One-way: observed vs base level"),
+        Line2D([0], [0], color=XGB_COLOR if compare else ONE_WAY_COLOR, marker="s" if compare else "D",
+               markersize=6.5, linewidth=1.6, markeredgecolor=SURFACE,
+               label="XGBoost partial dependence" if compare else "One-way: observed vs base level"),
     ]
     note.legend(handles=handles, loc="upper left", frameon=False, fontsize=10, labelcolor=TEXT)
     numeric = table[table["factor"].isin(FEATURE_SETS["glm"]["numeric"])]
@@ -106,10 +111,16 @@ def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path
     note.text(0.0, 0.62, "\n".join(lines), transform=note.transAxes, fontsize=10, color=TEXT_MUTED,
               va="top", linespacing=1.7)
 
-    fig.text(0.06, 0.945, "How each rating factor moves the claim frequency", fontsize=17,
-             color=TEXT, fontweight="bold", ha="left")
-    fig.text(0.06, 0.905, "Where blue and orange differ, the factor was borrowing signal from "
-             "other factors. Log scale, shared by all panels.", fontsize=10.5, color=TEXT_MUTED, ha="left")
+    if compare:
+        title = "GLM vs XGBoost: how each rating factor moves the claim frequency"
+        subtitle = ("Both are ratios to the same base level. Where green leaves blue, XGBoost learned "
+                    "something the GLM cannot. Log scale.")
+    else:
+        title = "How each rating factor moves the claim frequency"
+        subtitle = ("Where blue and orange differ, the factor was borrowing signal from "
+                    "other factors. Log scale, shared by all panels.")
+    fig.text(0.06, 0.945, title, fontsize=17, color=TEXT, fontweight="bold", ha="left")
+    fig.text(0.06, 0.905, subtitle, fontsize=10.5, color=TEXT_MUTED, ha="left")
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
