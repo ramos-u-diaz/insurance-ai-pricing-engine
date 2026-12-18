@@ -164,8 +164,8 @@ squared-error model on a clipped rate under-predicted total claims by about 5%.
 
 **GLM as a benchmark, not an afterthought.** A Poisson GLM (unpenalized, banded factors) is the
 industry reference point. XGBoost has to justify its complexity against it on the same split and
-metrics, and the quality gate enforces it. The GLM also produces relativities, planned as the
-next analysis.
+metrics, and the quality gate enforces it. The GLM also produces relativities; what the two models
+learned, and where they differ, is in docs/MODEL_ANALYSIS.md.
 
 **Metrics chosen for the problem.** With roughly 95% zero-claim policies, MAE and RMSE favor
 models that predict near zero. Poisson deviance (overall fit), Gini (ranking) and calibration

@@ -25,7 +25,8 @@ Built on the public French motor third-party liability dataset (freMTPL2freq, ~6
 | Model Registry with manual approval | Done |
 | Deploy an approved version as a live endpoint, test it, tear it down | Done, run end to end |
 | Drift monitoring: PSI on inputs and predictions, run as a scheduled SageMaker job, emails on ALERT | Done |
-| Severity model, pure premium, GLM relativities | **Planned** |
+| Model analysis: GLM relativities, GLM vs XGBoost, band fixes, SHAP and permutation importance | Done, see [docs/MODEL_ANALYSIS.md](docs/MODEL_ANALYSIS.md) |
+| Severity model, pure premium | **Planned** |
 
 ## Results
 
@@ -127,6 +128,22 @@ The scheduled job reads `monitoring/incoming/latest.csv` in the bucket, so whate
 recent policies should overwrite that file. An ALERT fails the job on purpose, and a rule emails
 you about failed `drift-...` jobs. The report is saved to `monitoring/<job name>/drift_report.json`.
 
+## Model analysis
+
+What the GLM and XGBoost each learned, and where they differ, is written up in
+[docs/MODEL_ANALYSIS.md](docs/MODEL_ANALYSIS.md). One command per question (tables and charts go
+to `analysis/`; charts need `pip install -e ".[analysis]"`):
+
+```
+python -m insurance_pricing.relativities --model-dir models --data data/processed/train/train.csv
+python -m insurance_pricing.partial_dependence --model-dir models --data data/processed/train/train.csv
+python -m insurance_pricing.buildup --data data/processed/train/train.csv --factor DrivAge_Group
+python -m insurance_pricing.interaction --splits-dir data/processed --model-dir models
+python -m insurance_pricing.segments --splits-dir data/processed --model-dir models
+python -m insurance_pricing.bands --splits-dir data/processed --model-dir models
+python -m insurance_pricing.importance --splits-dir data/processed --model-dir models
+```
+
 ## Repository layout
 
 ```
@@ -141,6 +158,9 @@ src/insurance_pricing/         runs inside containers; knows nothing about AWS
     monitor.py    command: reference CSV + current CSV in, drift_report.json out (PSI)
     api.py        FastAPI service (also /ping and /invocations for SageMaker)
     serve.py      entry point for the SageMaker endpoint container
+    relativities.py, partial_dependence.py, buildup.py, interaction.py, segments.py,
+    bands.py, importance.py, plots.py
+                  analysis commands (see docs/MODEL_ANALYSIS.md); not used by the pipeline
 deploy/                        runs on your laptop; controls AWS; not in the images
     config.toml   names and settings (no account IDs)
     config.py     reads config, looks up the account at run time
@@ -151,7 +171,7 @@ deploy/                        runs on your laptop; controls AWS; not in the ima
     monitor_job.py run the drift check as a SageMaker processing job
     schedule.py   weekly drift check via EventBridge Scheduler
 app.py            Streamlit client for the API
-docs/             AWS_SETUP.md: one-time account setup and admin commands
+docs/             AWS_SETUP.md: one-time account setup; MODEL_ANALYSIS.md: findings
 tests/            pytest suite, including offline tests of the pipeline definition
 Dockerfile        stages: base, pipeline, sagemaker, api
 notebooks/        original EDA and experiments (historical)
@@ -186,9 +206,9 @@ Two defects found and fixed along the way, both now covered by regression tests:
 
 1. Capture the endpoint's live requests (data capture) so the drift check reads real traffic
 2. Run the pipeline on a trigger (new data or drift) instead of by hand
-3. GLM relativities and factor curves; partial dependence and SHAP for the XGBoost model
-4. Severity model and pure premium (frequency x severity)
-5. Build images in CI; create the AWS prerequisites from code
+3. Severity model and pure premium (frequency x severity)
+4. Build images in CI; create the AWS prerequisites from code
+5. Close the rest of the GLM-vs-XGBoost gap: smooth terms, SHAP interaction values
 
 ## Notes on cost
 
