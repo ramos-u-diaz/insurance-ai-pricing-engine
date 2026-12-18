@@ -127,3 +127,58 @@ def plot_relativities(table: pd.DataFrame, base: dict, path: str | Path) -> Path
     fig.savefig(path, dpi=160, facecolor=SURFACE)
     plt.close(fig)
     return path
+
+
+def plot_importance(table: pd.DataFrame, path: str | Path) -> Path:
+    """Two panels, same variable order: XGBoost's SHAP importance, and permutation for both models."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
+    table = table.sort_values("shap_mean_abs", ascending=True)  # biggest ends up on top
+    y = np.arange(len(table))
+    fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5.6), facecolor=SURFACE, sharey=True)
+    fig.subplots_adjust(left=0.13, right=0.97, top=0.78, bottom=0.12, wspace=0.08)
+
+    left.barh(y, table["shap_mean_abs"], height=0.6, color=XGB_COLOR)
+    for yi, value, share in zip(y, table["shap_mean_abs"], table["shap_share_%"], strict=True):
+        left.text(value + table["shap_mean_abs"].max() * 0.015, yi, f"{share:.0f}%", va="center",
+                  fontsize=10, color=TEXT, fontweight="bold")
+    left.set_xlim(0, table["shap_mean_abs"].max() * 1.18)
+    left.set_title("XGBoost: size of each variable's effect (SHAP)", loc="left", fontsize=12,
+                   color=TEXT, fontweight="bold")
+    left.set_xlabel("average effect on log-frequency  (label = share of total)", fontsize=9.5, color=TEXT_MUTED)
+
+    height = 0.34
+    right.barh(y + height / 2, table["perm_glm"], height=height, color=GLM_COLOR)
+    right.barh(y - height / 2, table["perm_xgb"], height=height, color=XGB_COLOR)
+    right.set_xlim(0, max(table["perm_glm"].max(), table["perm_xgb"].max()) * 1.08)
+    right.set_title("Both models: how much worse when scrambled", loc="left", fontsize=12,
+                    color=TEXT, fontweight="bold")
+    right.set_xlabel("increase in test deviance (bigger = relied on more)", fontsize=9.5, color=TEXT_MUTED)
+    right.legend(handles=[Patch(color=GLM_COLOR, label="GLM"), Patch(color=XGB_COLOR, label="XGBoost")],
+                 loc="lower right", frameon=False, fontsize=10, labelcolor=TEXT)
+
+    for ax in (left, right):
+        ax.set_facecolor(SURFACE)
+        ax.xaxis.grid(True, color=GRID, linewidth=0.8)
+        ax.set_axisbelow(True)
+        ax.tick_params(axis="x", labelsize=9, colors=TEXT_MUTED, length=0)
+        ax.tick_params(axis="y", length=0)
+        for side in ("top", "right", "bottom"):
+            ax.spines[side].set_visible(False)
+        ax.spines["left"].set_color(AXIS)
+    left.set_yticks(y)
+    left.set_yticklabels(table.index, fontsize=11, color=TEXT)
+
+    fig.text(0.13, 0.93, "Which variables matter?", fontsize=17, color=TEXT, fontweight="bold", ha="left")
+    fig.text(0.13, 0.875, "A variable the GLM cannot use well shows a short blue bar next to a long green "
+             "one. Computed on the test set.", fontsize=10.5, color=TEXT_MUTED, ha="left")
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=160, facecolor=SURFACE)
+    plt.close(fig)
+    return path
